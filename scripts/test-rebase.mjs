@@ -1,4 +1,4 @@
-// Regression coverage for fork features interacting with upstream 2.1 accounting.
+// Regression coverage for fork features interacting with upstream 2.2 accounting/status.
 // Stub only configuration and command UI wiring; execute the real flush engine,
 // summarizer, capture, frontier, index, and model-facing prune tool.
 import { test } from 'node:test';
@@ -29,6 +29,8 @@ await build({
       'export async function loadConfig() { return globalThis.__pruneConfig; }', loader: 'ts' }));
     build.onLoad({ filter: /src\/commands\.ts$/ }, () => ({ contents: `
       export function setPruneStatusWidget() {}
+      export function pruneStatusText(_config, _stats, status) { return status; }
+      export function pendingTurnsText(_config, count) { return count + ' pending'; }
       export function registerCommands(pi, config, flush, capture) { pi.testFlush = flush; pi.testCapture = capture; }
     `, loader: 'ts' }));
   } }],
@@ -108,6 +110,7 @@ test('upstream defaults and provider auth forwarding survive integration', async
   await h.flush([batch('1')]);
   assert.equal(h.starts[0].model.baseUrl, 'https://example.test');
   assert.deepEqual(h.starts[0].options.env, { TEST: 'yes' });
+  assert.equal(h.starts[0].options.sessionId, 'test-session');
   assert.equal(h.reports.length, 1);
   assert.equal(stats(h).callCount, 1);
   assert.equal(stats(h).totalCost, usage.cost.total);
@@ -290,7 +293,7 @@ for (const limit of [1, 4, 7]) {
     });
     const calls = [], completed = [];
     const pending = summarizeBatches(gates.map((_, i) => batch(String(i))), { ...DEFAULT_CONFIG, summarizerConcurrency: limit }, ctx,
-      { onUsage: b => calls.push(b.toolCalls[0].toolCallId), onBatchComplete: i => completed.push(i) });
+      { sessionId: 'worker-session', onUsage: b => calls.push(b.toolCalls[0].toolCallId), onBatchComplete: i => completed.push(i) });
     await tick();
     assert.equal(starts.length, limit);
     // Complete the first wave in reverse order to catch order-vs-completion bugs.
@@ -299,6 +302,7 @@ for (const limit of [1, 4, 7]) {
     const results = await pending;
     assert.deepEqual(results.map(r => r.summaryText), gates.map((_, i) => String(i)));
     assert.equal(calls.length, 9);
+    assert.ok(starts.every(call => call.options.sessionId === 'worker-session'));
     assert.equal(completed.length, 9);
     assert.equal(new Set(completed).size, 9);
     assert.equal(maxActive, limit);
@@ -364,6 +368,8 @@ test('manual sequential path retains full batch indexes and session delivery acc
   assert.equal(result.reason, 'flushed');
   assert.deepEqual(stages, [[0, 'skipped'], [1, 'start'], [1, 'done'], [2, 'start'], [2, 'done']]);
   assert.deepEqual([...new Set(textIndexes)], [1, 2]);
+  assert.equal(h.starts.length, 2);
+  assert.ok(h.starts.every(call => call.options.sessionId === 'test-session'));
   assert.equal(h.messages.filter(m => m.customType === CUSTOM_TYPE_SUMMARY).length, 2);
   assert.ok(h.messages.every(m => m.display === false));
   assert.equal(h.reports.length, 2);
@@ -391,6 +397,21 @@ test('real /pruner now wiring stays sequential and clears progress widget', asyn
   assert.equal(h.widgets.at(-1)[1], undefined);
   assert.equal(h.working.at(-1), undefined);
   assert.equal(stats(h).callCount, 2);
+});
+
+test('real status command combines upstream footer controls with fork settings', async () => {
+  const h = await harness();
+  let command;
+  const config = { ...DEFAULT_CONFIG, enabled: true, summarizerConcurrency: 7,
+    minRawCharsToPrune: 1000, showPruneStatusCost: false, useNerdFontIcons: true };
+  registerCommands({ registerCommand: (_, spec) => { command = spec; }, registerMessageRenderer() {} },
+    { value: config }, h.pi.testFlush, h.pi.testCapture, () => {}, () => ({ callCount: 0 }), {});
+  await command.handler('status', h.ctx);
+  const text = h.notifications.at(-1)[0];
+  assert.match(text, /concurr\.: 7/);
+  assert.match(text, /min raw:  Large \(1000\)/);
+  assert.match(text, /status:   Status only/);
+  assert.match(text, /icons:    Nerd Font \(labs\)/);
 });
 
 test('real /pruner now mixed skip notification states both reasons', async () => {
