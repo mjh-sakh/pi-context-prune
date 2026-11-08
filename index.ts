@@ -190,7 +190,7 @@ export default function (pi: ExtensionAPI) {
   // (one LLM call each) so the caller can update per-row UI. Otherwise all
   // batches are summarized in parallel (one summarizeBatches call).
   // Runtime delivery is used while the agent/tool loop is active so Pi can place
-  // steer messages at protocol-safe boundaries. Session delivery is used only for
+  // non-triggering messages at protocol-safe boundaries. Session delivery is used only for
   // agent-message's final-message flush, where print-mode Pi may invalidate pi.*
   // while the summarizer LLM call is in flight.
   const flushPending = async (ctx: any, options: FlushOptions = {}): Promise<FlushResult> => {
@@ -376,7 +376,9 @@ export default function (pi: ExtensionAPI) {
             if (delivery === "runtime") {
               pi.sendMessage(
                 { customType: CUSTOM_TYPE_SUMMARY, content: summaryText, display: false, details: batchDetails },
-                { deliverAs: "steer" }
+                // Summaries are context, not new instructions. Queue them until the
+                // tool results are persisted without extending the agent run.
+                { deliverAs: "steer", triggerTurn: false }
               );
               indexer.registerSummaryRefs(summaryRefs);
               indexer.addBatch(batch, pi);
